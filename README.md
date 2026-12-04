@@ -41,6 +41,23 @@ cd LiveCaptionsHistory
 
 编译与上述自动测试不要求已安装识别模型；真实转写和 WPF 界面诊断需要符合运行条件的 Windows 环境。
 
+### macOS 构建和运行
+
+macOS 版本基于原生 Swift / AppKit（`macos/`），使用 **ScreenCaptureKit** 采集系统播放声音（不采集麦克风、无需虚拟声卡驱动），并在独立子进程 `engine/SpeechBackendHost` 中调用 macOS 本机离线语音识别引擎（macOS 26+ 优先使用 `SpeechAnalyzer` / `SpeechTranscriber`，macOS 13+ 兼容 `SFSpeechRecognizer` 离线模式）：
+
+```bash
+# 仅构建打包到 dist/LiveCaptionsHistory.app
+./build-mac.sh
+
+# 一键构建、测试并安装/覆盖更新到 /Applications/LiveCaptionsHistory.app（加 --open 可安装后自动启动）
+./install-mac.sh --open
+```
+
+- 首次采集系统声音需要在 **系统设置 → 隐私与安全性 → 屏幕与系统音频录制** 中允许 `LiveCaptionsHistory`（使用 `SFSpeechRecognizer` 语言模型时还需允许 **语音识别**）。
+- 主窗口默认设置 `NSWindow.sharingType = .none`，普通模式与精炼模式均排除在 macOS 屏幕捕获与共享之外。
+- 精炼模式支持 `Cmd+Shift+M` / `Ctrl+Shift+M` 切换，`Option` + 拖动或 `Option + 方向键` 移动窗口，`Esc` 返回完整界面，`Ctrl+End` / `Cmd+Down` 回到最新字幕。
+- 会话记录每 2 秒自动保存到 `~/Library/Application Support/LiveCaptionsHistory/Sessions`；字幕翻译复用 `~/Library/Application Support/CtrlLookup/llm.json` 及 `CTRLLOOKUP_LLM_*` 环境变量。
+
 ## 精炼模式
 
 | 操作 | 方法 |
