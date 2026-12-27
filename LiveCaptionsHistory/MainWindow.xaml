@@ -71,11 +71,13 @@
      <TextBlock Grid.Column="1" x:Name="CountLabel" Text="0 字" Foreground="{StaticResource MutedBrush}" FontSize="12"/>
     </Grid>
     <Grid Grid.Row="1">
-     <TextBox x:Name="TranscriptBox" IsReadOnly="True" IsUndoEnabled="False" AcceptsReturn="True" TextWrapping="Wrap"
-      VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" BorderThickness="0" Padding="18,4,14,20"
-      FontSize="18" Foreground="{StaticResource TextBrush}" Background="Transparent"
-      AutomationProperties.Name="字幕历史正文" AutomationProperties.AutomationId="TranscriptHistory"
-      ScrollViewer.ScrollChanged="TranscriptScrolled" PreviewMouseWheel="TranscriptWheel">
+      <TextBox x:Name="TranscriptBox" IsReadOnly="True" IsUndoEnabled="False" AcceptsReturn="True" TextWrapping="Wrap"
+       VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" BorderThickness="0" Padding="18,4,14,20"
+       FontSize="18" Foreground="{StaticResource TextBrush}" Background="Transparent"
+       AutomationProperties.Name="字幕历史正文" AutomationProperties.AutomationId="TranscriptHistory"
+       ScrollViewer.ScrollChanged="TranscriptScrolled" PreviewMouseWheel="TranscriptWheel"
+       SelectionChanged="TranscriptSelectionChanged" PreviewMouseLeftButtonDown="TranscriptSelectionStarted"
+       PreviewKeyUp="TranscriptSelectionKeyUp" LostKeyboardFocus="TranscriptFocusLost">
       <TextBox.ContextMenu>
        <ContextMenu Opened="TranscriptMenuOpened">
         <MenuItem x:Name="MenuSourceStatus" IsEnabled="False"/>
@@ -104,8 +106,17 @@
         <MenuItem Header="关闭窗口" InputGestureText="Alt+F4" Click="CloseWindowClick"/>
        </ContextMenu>
       </TextBox.ContextMenu>
-     </TextBox>
-     <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" Margin="24">
+      </TextBox>
+      <Canvas x:Name="DictionaryPopup" IsHitTestVisible="False" Panel.ZIndex="1">
+       <Border x:Name="DictionaryPopupCard" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}"
+         BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="6" Padding="12,8" MaxWidth="340">
+        <StackPanel>
+         <TextBlock x:Name="DictionaryWord" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
+         <TextBlock x:Name="DictionaryGloss" Margin="0,4,0,0" TextWrapping="Wrap" MaxWidth="316"/>
+        </StackPanel>
+       </Border>
+      </Canvas>
+      <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" Margin="24">
       <TextBlock Text="让字幕留下来" FontSize="23" FontWeight="SemiBold" TextAlignment="Center"/>
       <TextBlock Text="选择识别语言并播放有声音的内容，字幕会显示在这里。&#10;向上滚动即可回看，新的文字会继续记录。"
        FontSize="15" Foreground="{StaticResource MutedBrush}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,12,0,0" LineHeight="25"/>
@@ -118,7 +129,7 @@
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <TextBlock x:Name="FollowStatus" Text="跟随最新字幕" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" Margin="0,0,8,0" TextWrapping="Wrap"/>
       <Button Grid.Column="1" x:Name="LatestButton" Content="回到最新" Margin="0" Click="LatestClick"
-       AutomationProperties.AutomationId="FollowLatest" MinWidth="110"/>
+       AutomationProperties.AutomationId="FollowLatest" MinWidth="110" ToolTip="恢复自动跟随最新字幕"/>
      </Grid>
     </Border>
    </Grid>

@@ -23,6 +23,15 @@ bool Alive(int pid)
     catch (ArgumentException) { return false; }
 }
 void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
+async Task<string> ReadWhenAvailableAsync(string path)
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+    while (true)
+    {
+        try { return await File.ReadAllTextAsync(path, timeout.Token); }
+        catch (IOException) when (!timeout.IsCancellationRequested) { await Task.Delay(10, timeout.Token); }
+    }
+}
 foreach (var mode in new[] { "clean", "hang", "startup" })
 {
     var folder = Path.Combine(Path.GetTempPath(), "CaptionLifecycle-" + Guid.NewGuid().ToString("N"));
@@ -42,7 +51,7 @@ foreach (var mode in new[] { "clean", "hang", "startup" })
             using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             while (!File.Exists(Path.Combine(folder, "pid"))) await Task.Delay(10, startup.Token);
         }
-        pid = int.Parse(await File.ReadAllTextAsync(Path.Combine(folder, "pid")));
+        pid = int.Parse(await ReadWhenAvailableAsync(Path.Combine(folder, "pid")));
         var timer = Stopwatch.StartNew();
         var stopping = reader.DisposeAsync().AsTask();
         var requestTime = timer.ElapsedMilliseconds;

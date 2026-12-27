@@ -26,6 +26,7 @@ public partial class MainWindow
     private void SetCompactMode(bool compact)
     {
         if (_closed || compact == _compactMode) return;
+        InvalidateDictionaryLookup();
         var offset = TranscriptBox.VerticalOffset;
         _preservedTextOffset = offset;
         var selectionStart = TranscriptBox.SelectionStart;

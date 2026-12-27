@@ -10,7 +10,7 @@ using SpeechBackendHost;
 // by reverse engineering and an independent audio transcription test.
 internal static class Program
 {
-    private const string SupportedHash = "0C8054BF89FB05742E82F1667A03AFC8F1D6F52EC878296DF0974F7747C6B4CA";
+    private const string SupportedHash = "C4CF45AFE09F3C61E495C161BA8AF1F595C3C317F74DEA2EE3279480F0E304EC";
     private static readonly object OutputLock = new();
     private static volatile bool _stop;
     private static volatile bool _acceptCaptions;
@@ -68,7 +68,7 @@ internal static class Program
             Check(Native.WindowsCreateString(runtimeClass, (uint)runtimeClass.Length, out className));
             Check(Marshal.GetDelegateForFunctionPointer<Factory>(NativeLibrary.GetExport(module, "DllGetActivationFactory"))(className, out factory));
             Check(Method<GetObject>(factory, 6)(factory, out instance));
-            var iid = new Guid("5600de30-9216-5bb0-a742-22f696f3b1e4");
+            var iid = new Guid("f6ec98c0-5b8e-5657-adbc-9ea42432f4ba");
             Check(Marshal.QueryInterface(instance, ref iid, out var checkedInterface));
             Marshal.Release(instance);
             instance = checkedInterface;

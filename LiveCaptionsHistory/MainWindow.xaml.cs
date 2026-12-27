@@ -18,18 +18,30 @@ public partial class MainWindow : Window
 {
     private readonly CaptionAccumulator _captions = new();
     private readonly CaptionReader _reader = new();
+    private readonly EnglishDictionary _dictionary = new();
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _dictionaryLookupTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly string _sessionPath;
     private readonly string _historyDirectory;
     private bool _following = true;
     private bool _changingText;
+    private bool _applyingTranscriptEdit;
     private double _preservedTextOffset;
     private bool _dirty;
     private Task _saveTask = Task.CompletedTask;
+    private string? _lastExportedTranscript;
     private bool _closed;
     private bool _closeAfterSave;
+    private Func<string, bool>? _confirmCloseWithoutSaving = null; // Injectable by the shutdown diagnostic.
     private bool _changingLanguage;
     private int _unreadUpdates;
+    private int _dictionaryLookupRevision;
+    private bool _selectionGestureActive;
+    private bool _restoreFollowingAfterSelection;
+    private bool _pendingTranscriptRender;
+    private string? _pendingTranscriptText;
+    private bool _hasDeferredRecognitionUpdate;
+    private bool _pendingTranscriptFlushQueued;
     private string _lastSourceState = "正在启动本机识别引擎…";
     private sealed record RecognitionLanguage(string Code, string Name)
     {
@@ -46,7 +58,13 @@ public partial class MainWindow : Window
         _sessionPath = Path.Combine(_historyDirectory, $"字幕-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}.txt");
         SessionLabel.Text = $"本次记录  {DateTime.Now:MM月dd日 HH:mm}";
         _reader.Reading += reading => Dispatcher.BeginInvoke(() => Receive(reading));
+        Deactivated += (_, _) => CancelDictionaryLookup();
+        LocationChanged += (_, _) => InvalidateDictionaryLookup();
+        SizeChanged += (_, _) => InvalidateDictionaryLookup();
         _saveTimer.Tick += async (_, _) => await SaveAsync();
+        _dictionaryLookupTimer.Tick += async (_, _) => await LookupSelectedWordAsync();
+        TranscriptBox.AddHandler(MouseLeftButtonUpEvent,
+            new MouseButtonEventHandler(TranscriptSelectionFinished), handledEventsToo: true);
         _earlyTimer.Tick += (_, _) => FlushEarlyTranslation();
     }
     protected override void OnSourceInitialized(EventArgs e)
@@ -146,6 +164,49 @@ public partial class MainWindow : Window
     }
     private bool RenderTranscript(string text, bool translationOnly)
     {
+        if (_selectionGestureActive || TranscriptBox.SelectionLength > 0
+            || DictionaryPopupCard.Visibility == Visibility.Visible)
+        {
+            // Appending cannot alter an existing selection and lets new
+            // finalized lines remain visible while the user reviews history.
+            if (!_selectionGestureActive && text.StartsWith(TranscriptBox.Text, StringComparison.Ordinal))
+                return ApplyTranscript(text, translationOnly);
+
+            if (!_selectionGestureActive && TranscriptBox.SelectionLength > 0)
+            {
+                // A replacement wholly outside the selected range can be
+                // applied safely (for example an older translated line).
+                var current = TranscriptBox.Text;
+                var prefix = CaptionAccumulator.CommonPrefix(current, text);
+                var suffix = CommonSuffix(current, text, prefix);
+                var selectionStart = TranscriptBox.SelectionStart;
+                var selectionEnd = selectionStart + TranscriptBox.SelectionLength;
+                var changeEnd = current.Length - suffix;
+                if (selectionEnd <= prefix && DictionaryPopupCard.Visibility != Visibility.Visible)
+                    return ApplyTranscript(text, translationOnly, preserveSuffix: true);
+                if (selectionStart >= changeEnd && DictionaryPopupCard.Visibility != Visibility.Visible)
+                    return ApplyTranscript(text, translationOnly, preserveSuffix: true);
+            }
+            // Keep the selected caption snapshot stable while the user is
+            // reading or selecting. Recognition keeps updating the model; render
+            // only the newest accumulated text after the selection is cleared.
+            _pendingTranscriptText = text;
+            _pendingTranscriptRender = true;
+            if (!translationOnly)
+            {
+                _hasDeferredRecognitionUpdate = true;
+                _dirty = true;
+                if (!_following) { _unreadUpdates++; UpdateFollowStatus(); }
+            }
+            return false;
+        }
+        return ApplyTranscript(text, translationOnly);
+    }
+    private bool ApplyTranscript(string text, bool translationOnly, bool preserveSuffix = false)
+    {
+        _pendingTranscriptText = null;
+        _pendingTranscriptRender = false;
+        _hasDeferredRecognitionUpdate = false;
         var old = TranscriptBox.Text;
         if (text == old) return false;
         var selectionStart = TranscriptBox.SelectionStart;
@@ -153,7 +214,12 @@ public partial class MainWindow : Window
         var offset = TranscriptBox.VerticalOffset;
         _preservedTextOffset = offset;
         var prefix = CaptionAccumulator.CommonPrefix(old, text);
+        // Keep the popup during streaming appends and revisions after a selected
+        // word, but invalidate it if a replacement changes that selection.
+        if (selectionLength == 0 || prefix < selectionStart + selectionLength)
+            InvalidateDictionaryLookup();
         _changingText = true;
+        _applyingTranscriptEdit = true;
         TranscriptBox.BeginChange();
         try
         {
@@ -166,12 +232,12 @@ public partial class MainWindow : Window
             else
             {
                 // A translation may arrive for an older line. Leave the suffix and its selection intact.
-                var suffix = translationOnly ? CommonSuffix(old, text, prefix) : 0;
+                var suffix = translationOnly || preserveSuffix ? CommonSuffix(old, text, prefix) : 0;
                 var oldEnd = old.Length - suffix;
                 var newEnd = text.Length - suffix;
                 TranscriptBox.Select(prefix, oldEnd - prefix);
                 TranscriptBox.SelectedText = text[prefix..newEnd];
-                if (translationOnly)
+                if (translationOnly || preserveSuffix)
                 {
                     int MapSelection(int position) => position >= oldEnd ? position + newEnd - oldEnd
                         : position <= prefix ? position : Math.Min(position, newEnd);
@@ -181,7 +247,7 @@ public partial class MainWindow : Window
                 else TranscriptBox.Select(Math.Min(selectionStart, text.Length), Math.Min(selectionLength, Math.Max(0, text.Length - selectionStart)));
             }
         }
-        finally { TranscriptBox.EndChange(); }
+        finally { TranscriptBox.EndChange(); _applyingTranscriptEdit = false; }
         UpdateEmptyState();
         CountLabel.Text = $"{text.Length:N0} 字";
         if (!translationOnly && !_following) _unreadUpdates++;
@@ -226,15 +292,152 @@ public partial class MainWindow : Window
     }
     private void TranscriptScrolled(object sender, ScrollChangedEventArgs e)
     {
+        if (e.VerticalChange != 0) InvalidateDictionaryLookup();
         if (_changingText || e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0 || e.VerticalChange == 0) return;
         _following = e.VerticalOffset >= e.ExtentHeight - e.ViewportHeight - 8;
         if (_following) _unreadUpdates = 0;
         UpdateFollowStatus();
     }
+    private void TranscriptFocusLost(object sender, RoutedEventArgs e) => CancelDictionaryLookup();
+    private void CancelDictionaryLookup()
+    {
+        InvalidateDictionaryLookup();
+        ResumeFollowAfterSelectionCleared();
+    }
     private void TranscriptWheel(object sender, MouseWheelEventArgs e)
     {
         if (e.Delta > 0) { _following = false; UpdateFollowStatus(); }
+        InvalidateDictionaryLookup();
     }
+
+    private void TranscriptSelectionStarted(object sender, MouseButtonEventArgs e)
+    {
+        if (TranscriptBox.SelectionLength == 0) _restoreFollowingAfterSelection = _following;
+        _selectionGestureActive = true;
+        InvalidateDictionaryLookup();
+    }
+
+    private void TranscriptSelectionFinished(object sender, MouseButtonEventArgs e)
+    {
+        _selectionGestureActive = false;
+        ScheduleDictionaryLookup();
+    }
+
+    private void TranscriptSelectionKeyUp(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt)
+            return;
+        _selectionGestureActive = false;
+        ScheduleDictionaryLookup();
+    }
+
+    private void TranscriptSelectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (TranscriptBox is null || DictionaryPopupCard is null) return; // XAML can fire during initialization.
+        if (_applyingTranscriptEdit) return;
+        InvalidateDictionaryLookup();
+        if (!_selectionGestureActive)
+        {
+            ScheduleDictionaryLookup();
+            if (TranscriptBox.SelectionLength == 0) SchedulePendingTranscriptRender();
+        }
+    }
+
+    private void InvalidateDictionaryLookup()
+    {
+        _dictionaryLookupRevision++;
+        _dictionaryLookupTimer.Stop();
+        HideDictionaryPopup();
+    }
+
+    private void ScheduleDictionaryLookup()
+    {
+        _dictionaryLookupRevision++;
+        _dictionaryLookupTimer.Stop();
+        HideDictionaryPopup();
+        if (TranscriptBox.SelectionLength > 0 && !_closed)
+            _dictionaryLookupTimer.Start();
+        else if (!_selectionGestureActive)
+        {
+            ResumeFollowAfterSelectionCleared();
+            SchedulePendingTranscriptRender();
+        }
+    }
+
+    private void ResumeFollowAfterSelectionCleared()
+    {
+        if (!_restoreFollowingAfterSelection || _selectionGestureActive || TranscriptBox.SelectionLength != 0) return;
+        _restoreFollowingAfterSelection = false;
+        ReturnToLatest(clearSelection: false);
+    }
+
+    private void SchedulePendingTranscriptRender()
+    {
+        if (_pendingTranscriptFlushQueued || !_pendingTranscriptRender) return;
+        _pendingTranscriptFlushQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+        {
+            _pendingTranscriptFlushQueued = false;
+            if (_closed || !_pendingTranscriptRender || _selectionGestureActive || TranscriptBox.SelectionLength > 0
+                || DictionaryPopupCard.Visibility == Visibility.Visible)
+                return;
+            var text = _pendingTranscriptText ?? _captions.DisplayText;
+            var translationOnly = !_hasDeferredRecognitionUpdate;
+            _pendingTranscriptText = null;
+            _pendingTranscriptRender = false;
+            _hasDeferredRecognitionUpdate = false;
+            if (RenderTranscript(text, translationOnly) && !translationOnly) _dirty = true;
+        });
+    }
+
+    private async Task LookupSelectedWordAsync()
+    {
+        _dictionaryLookupTimer.Stop();
+        if (_closed || TranscriptBox.SelectionLength <= 0 || _selectionGestureActive) return;
+
+        var revision = _dictionaryLookupRevision;
+        var start = TranscriptBox.SelectionStart;
+        var selection = TranscriptBox.SelectedText;
+        var selectionLength = TranscriptBox.SelectionLength;
+        if (EnglishDictionary.NormalizeSelection(selection) is not { } word) return;
+
+        var gloss = await Task.Run(() => _dictionary.Lookup(word));
+        if (_closed || revision != _dictionaryLookupRevision || gloss is null
+            || TranscriptBox.SelectionStart != start || TranscriptBox.SelectionLength != selectionLength
+            || TranscriptBox.SelectedText != selection)
+            return;
+
+        ShowDictionaryPopup(word, gloss, start, selection.Length);
+    }
+
+    private void ShowDictionaryPopup(string word, string gloss, int selectionStart, int selectionLength)
+    {
+        if (DictionaryPopup.RenderSize.Width <= 0 || DictionaryPopup.RenderSize.Height <= 0) return;
+        var first = TranscriptBox.GetRectFromCharacterIndex(selectionStart, trailingEdge: false);
+        var last = TranscriptBox.GetRectFromCharacterIndex(selectionStart + selectionLength - 1, trailingEdge: true);
+        if (first.IsEmpty || last.IsEmpty || !double.IsFinite(first.Left) || !double.IsFinite(last.Bottom)) return;
+
+        DictionaryWord.Text = word;
+        DictionaryGloss.Text = gloss;
+        DictionaryPopupCard.Visibility = Visibility.Visible;
+        DictionaryPopupCard.Measure(new Size(340, double.PositiveInfinity));
+        var cardSize = DictionaryPopupCard.DesiredSize;
+        var anchor = TranscriptBox.TranslatePoint(new Point(first.Left, last.Bottom + 6), DictionaryPopup);
+        var x = Math.Clamp(anchor.X, 4, Math.Max(4, DictionaryPopup.RenderSize.Width - cardSize.Width - 4));
+        var y = anchor.Y + cardSize.Height <= DictionaryPopup.RenderSize.Height - 4
+            ? anchor.Y
+            : Math.Max(4, anchor.Y - cardSize.Height - first.Height - 12);
+        Canvas.SetLeft(DictionaryPopupCard, x);
+        Canvas.SetTop(DictionaryPopupCard, y);
+        // Looking up a word freezes the reader's position while captions keep
+        // accumulating. The user can explicitly resume follow-latest afterward.
+        _restoreFollowingAfterSelection |= _following;
+        _following = false;
+        _unreadUpdates = 0;
+        UpdateFollowStatus();
+    }
+
+    private void HideDictionaryPopup() => DictionaryPopupCard.Visibility = Visibility.Collapsed;
     private void UpdateFollowStatus()
     {
         if (FollowStatus is null) return;
@@ -243,8 +446,25 @@ public partial class MainWindow : Window
     }
     private void LatestClick(object sender, RoutedEventArgs e)
     {
+        ReturnToLatest(clearSelection: true);
+    }
+
+    private void ReturnToLatest(bool clearSelection)
+    {
+        _restoreFollowingAfterSelection = false;
+        InvalidateDictionaryLookup();
+        if (clearSelection) TranscriptBox.Select(TranscriptBox.Text.Length, 0);
         _following = true;
         _unreadUpdates = 0;
+        if (_pendingTranscriptRender)
+        {
+            var text = _pendingTranscriptText ?? _captions.DisplayText;
+            var translationOnly = !_hasDeferredRecognitionUpdate;
+            _pendingTranscriptText = null;
+            _pendingTranscriptRender = false;
+            _hasDeferredRecognitionUpdate = false;
+            if (RenderTranscript(text, translationOnly) && !translationOnly) _dirty = true;
+        }
         TranscriptBox.ScrollToEnd();
         UpdateFollowStatus();
     }
@@ -287,7 +507,13 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(TranscriptBox.Text)) { Notice.Text = "还没有可导出的字幕。"; return; }
         var dialog = new SaveFileDialog { FileName = $"字幕记录-{DateTime.Now:yyyyMMdd-HHmm}.txt", Filter = "文本文件 (*.txt)|*.txt", DefaultExt = ".txt", AddExtension = true };
         if (dialog.ShowDialog(this) != true) return;
-        try { await ExportTranscriptAsync(dialog.FileName); Notice.Text = "字幕已导出。"; }
+        try
+        {
+            var snapshot = TranscriptBox.Text;
+            await File.WriteAllTextAsync(dialog.FileName, snapshot, new UTF8Encoding(true));
+            _lastExportedTranscript = snapshot;
+            Notice.Text = "字幕已导出。";
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = "无法写入所选文件，请选择其他位置。"; }
     }
     private Task ExportTranscriptAsync(string path) => File.WriteAllTextAsync(path, TranscriptBox.Text, new UTF8Encoding(true));
@@ -340,6 +566,8 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (_closed) return;
         _closed = true;
+        _dictionaryLookupTimer.Stop();
+        HideDictionaryPopup();
         StopTranslation();
         _saveTimer.Stop();
         IsEnabled = false;
@@ -347,10 +575,34 @@ public partial class MainWindow : Window
         Notice.Text = "正在保存并关闭…";
         // Begin stopping audio now; window closure waits only for durable text.
         _ = _reader.PauseAsync();
-        await _saveTask;
-        await SaveAsync();
-        if (_dirty && !string.IsNullOrWhiteSpace(_captions.Text))
+        var save = SaveBeforeCloseAsync();
+        string? saveProblem = null;
+        try
         {
+            // File systems and security software can stall writes indefinitely.
+            // Do not leave a disabled window with no way to save or close it.
+            await save.WaitAsync(TimeSpan.FromSeconds(3));
+            if (_dirty && !string.IsNullOrWhiteSpace(_captions.Text))
+                saveProblem = "自动保存失败";
+        }
+        catch (TimeoutException)
+        {
+            saveProblem = "自动保存没有及时完成";
+            _ = save.ContinueWith(t => Trace.TraceError(t.Exception?.ToString()),
+                TaskContinuationOptions.OnlyOnFaulted);
+        }
+        catch (Exception ex)
+        {
+            saveProblem = "自动保存发生错误：" + ex.Message;
+        }
+        if (saveProblem is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(_captions.Text) && _lastExportedTranscript == _captions.Text)
+            {
+                _closeAfterSave = true;
+                _ = Dispatcher.BeginInvoke(new Action(Close));
+                return;
+            }
             _closed = false;
             IsEnabled = true;
             if (_compactMode) SetCompactMode(false);
@@ -359,14 +611,27 @@ public partial class MainWindow : Window
             UpdateRecordingStatus();
             UpdateFollowStatus();
             _saveTimer.Start();
-            Notice.Text = "尚有未保存的字幕，请先导出再关闭窗口。";
-            return;
+            Notice.Text = saveProblem + "。可导出字幕后重试关闭。";
+            var confirm = _confirmCloseWithoutSaving ?? ConfirmCloseWithoutSaving;
+            if (!confirm(saveProblem)) return;
+            _closed = true;
+            IsEnabled = false;
+            _saveTimer.Stop();
         }
         _closeAfterSave = true;
         // Empty/already-saved sessions may not yield at either await above.
         // Close on the next dispatcher turn, outside the current Closing event.
         _ = Dispatcher.BeginInvoke(new Action(Close));
     }
+    private async Task SaveBeforeCloseAsync()
+    {
+        await _saveTask;
+        await SaveAsync();
+    }
+    private bool ConfirmCloseWithoutSaving(string problem) => MessageBox.Show(this,
+        problem + "。尚有字幕可能没有自动保存。\n\n" +
+        "选择“否”返回窗口，可复制或导出字幕后重试；选择“是”立即关闭，未保存的字幕可能丢失。",
+        "字幕尚未保存", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     protected override void OnClosed(EventArgs e)
     {
         base.OnClosed(e);
@@ -374,6 +639,12 @@ public partial class MainWindow : Window
     }
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape)
+        {
+            var wasOpen = DictionaryPopupCard.Visibility == Visibility.Visible;
+            InvalidateDictionaryLookup();
+            if (wasOpen) { e.Handled = true; return; }
+        }
         if (e.Key == Key.End && Keyboard.Modifiers == ModifierKeys.Control)
         {
             LatestClick(sender, e); e.Handled = true;

@@ -6,6 +6,7 @@
   <Compile Include="../LiveCaptionsHistory/CaptionTranslationRun.cs" Link="CaptionTranslationRun.cs"/>
   <Compile Include="../LiveCaptionsHistory/CaptionSentenceBoundaries.cs" Link="CaptionSentenceBoundaries.cs"/>
   <Compile Include="../LiveCaptionsHistory/EarlyCaptionTranslation.cs" Link="EarlyCaptionTranslation.cs"/>
+  <Compile Include="../LiveCaptionsHistory/EnglishDictionary.cs" Link="EnglishDictionary.cs"/>
   <Compile Include="../SpeechBackendHost/RecognitionLanguageSelection.cs" Link="RecognitionLanguageSelection.cs"/>
  </ItemGroup>
 </Project>

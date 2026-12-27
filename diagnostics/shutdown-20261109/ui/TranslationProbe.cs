@@ -21,7 +21,11 @@ internal static class TranslationProbe
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         var export = Path.Combine(Path.GetTempPath(), $"caption-export-{Guid.NewGuid():N}.txt");
-        var session = Field<string>(window, "_sessionPath");
+        var sessionDirectory = Path.Combine(Path.GetTempPath(), $"caption-translation-probe-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(sessionDirectory);
+        var session = Path.Combine(sessionDirectory, "session.txt");
+        typeof(MainWindow).GetField("_historyDirectory", Private)!.SetValue(window, sessionDirectory);
+        typeof(MainWindow).GetField("_sessionPath", Private)!.SetValue(window, session);
         try
         {
             // This probe runs in a dedicated process. Never use the user's real provider.
@@ -94,6 +98,10 @@ internal static class TranslationProbe
             Check(await File.ReadAllTextAsync(export, timeout.Token) == transcript.Text,
                 "manual export uses the displayed Chinese transcript");
 
+            // End the preserved selection before exercising recognition that
+            // revises that same unfinished line.
+            transcript.Select(transcript.Text.Length, 0);
+            await IdleAsync();
             Caption("The failed caption remains in English.", true);
             using (var failed = await listener.AcceptTcpClientAsync(timeout.Token))
             using (var failedStream = failed.GetStream())
