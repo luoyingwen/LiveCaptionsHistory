@@ -19,11 +19,11 @@ Windows 本机语音转文字与可滚动字幕历史窗口。直接在独立子
 
 - Windows x64，且已经安装所需的 Windows 字幕识别组件与语言模型。
 - 构建需要能够编译 `net8.0-windows` 的 .NET SDK；运行需要 .NET 8 Windows Desktop Runtime。
-- 当前适配的 `LiveCaptionsBackendDll.dll` 版本为 **2606.27000.100.0**，SHA-256：
+- 可加载以下 `LiveCaptionsBackendDll.dll` 版本与 SHA-256：
+  - **2610.31000.0.0**（Windows Client Core）：`da7312d1e918ad10f9fbd98100baee870f6b8cb83406afc2450bf56ec8553f44`
+  - **2606.27000.100.0**（Livtop）：`c4cf45afe09f3c61e495c161ba8af1f595c3c317f74dea2ee3279480f0e304ec`
 
-  ```text
-  c4cf45afe09f3c61e495c161ba8af1f595c3c317f74dea2ee3279480f0e304ec
-  ```
+2610 已验证组件加载和语言选择，但本机播放测试尚未收到字幕。详细结果见 [验证记录](LiveCaptionsHistory/VERIFICATION.md)。
 
 这是对 Windows 私有接口的特定版本适配，不是通用的 Windows 语音 SDK。程序会在调用前校验后端文件；其他版本可能需要重新适配。没有将 Windows DLL、模型或模型许可证复制到本仓库。
 

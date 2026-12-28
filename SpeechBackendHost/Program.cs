@@ -6,11 +6,9 @@ using System.Text;
 using System.Text.Json;
 using SpeechBackendHost;
 
-// The private ABI below is valid only for the exact installed binary verified
-// by reverse engineering and an independent audio transcription test.
+// The private ABI below is valid only for the exact binaries in BackendAbi.
 internal static class Program
 {
-    private const string SupportedHash = "C4CF45AFE09F3C61E495C161BA8AF1F595C3C317F74DEA2EE3279480F0E304EC";
     private static readonly object OutputLock = new();
     private static volatile bool _stop;
     private static volatile bool _acceptCaptions;
@@ -50,25 +48,33 @@ internal static class Program
                 finally { _acceptCaptions = false; _stop = true; }
             });
 
-            var package = FindPackage();
-            var backend = Path.Combine(package, "LiveCaptionsBackendDll.dll");
+            var systemApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SystemApps");
+            var backend = BackendInstallation.FindBackend(systemApps);
+            var package = Path.GetDirectoryName(backend)!;
+            var version = FileVersionInfo.GetVersionInfo(backend).FileVersion ?? "未知";
+            BackendAbi abi;
+            IntPtr module, dispatcher;
+            // Hold the read handle through loading so the checked image
+            // cannot be replaced between identity verification and loading.
             using (var file = File.OpenRead(backend))
-                if (Convert.ToHexString(SHA256.HashData(file)) != SupportedHash)
-                    throw new NotSupportedException("Windows 识别组件版本已变化，需更新本应用的适配后才能连接。");
-            Check(Native.RoInitialize(0));
-            Check(Native.CreateDispatcherQueueController(new DqOptions(12, 2, 2), out var dispatcher));
-            if (!Native.SetDefaultDllDirectories(0x1000)) throw new Win32Exception();
-            AddDirectory(package);
-            AddDirectory(Path.Combine(package, "LiveCaptions"));
-            var core = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SystemApps", "MicrosoftWindows.Client.CoreAI_cw5n1h2txyewy");
-            if (Directory.Exists(core)) AddDirectory(core);
-            var module = Native.LoadLibraryEx(backend, 0, 0x1100);
-            if (module == 0) throw new Win32Exception();
+            {
+                abi = BackendAbi.ForHash(Convert.ToHexString(SHA256.HashData(file)))
+                    ?? throw new NotSupportedException($"已找到 Windows 本机字幕识别组件（版本 {version}），但尚未适配此版本。");
+                Check(Native.RoInitialize(0));
+                Check(Native.CreateDispatcherQueueController(new DqOptions(12, 2, 2), out dispatcher));
+                if (!Native.SetDefaultDllDirectories(0x1000)) throw new Win32Exception();
+                AddDirectory(package);
+                AddDirectory(Path.Combine(package, "LiveCaptions"));
+                var core = Path.Combine(systemApps, "MicrosoftWindows.Client.CoreAI_cw5n1h2txyewy");
+                if (Directory.Exists(core)) AddDirectory(core);
+                module = Native.LoadLibraryEx(backend, 0, 0x1100);
+                if (module == 0) throw new Win32Exception();
+            }
             const string runtimeClass = "LiveCaptionsBackend.CaptionBackend";
             Check(Native.WindowsCreateString(runtimeClass, (uint)runtimeClass.Length, out className));
             Check(Marshal.GetDelegateForFunctionPointer<Factory>(NativeLibrary.GetExport(module, "DllGetActivationFactory"))(className, out factory));
             Check(Method<GetObject>(factory, 6)(factory, out instance));
-            var iid = new Guid("f6ec98c0-5b8e-5657-adbc-9ea42432f4ba");
+            var iid = abi.Backend;
             Check(Marshal.QueryInterface(instance, ref iid, out var checkedInterface));
             Marshal.Release(instance);
             instance = checkedInterface;
@@ -90,14 +96,14 @@ internal static class Program
             Check(Method<GetBool>(instance, 32)(instance, out var microphone));
             if (microphone != 0) throw new InvalidOperationException("Windows 字幕设置启用了麦克风，请关闭该设置后重新连接；本应用仅采集系统播放声音。");
             var language = GetString(instance, 31);
-            var captionSink = new NativeEventSink(new Guid("c097bb71-f26a-567a-b512-2599d91bb6e9"), (_, eventArgs) =>
+            var captionSink = new NativeEventSink(abi.CaptionEvent, (_, eventArgs) =>
             {
                 if (!_acceptCaptions) return;
                 var text = GetString(eventArgs, 6);
                 Check(Method<GetBool>(eventArgs, 7)(eventArgs, out var final));
                 if (_acceptCaptions) Write(new { kind = "caption", text, final = final != 0 });
             });
-            var errorSink = new NativeEventSink(new Guid("3ce21e41-5253-5215-804b-26e386e196d6"), (_, error) =>
+            var errorSink = new NativeEventSink(abi.ErrorEvent, (_, error) =>
             {
                 _acceptCaptions = false;
                 Write(new { kind = "error", message = $"本机识别引擎报告错误 {error.ToInt64()}，请重新连接。" });
@@ -111,7 +117,7 @@ internal static class Program
             Check(Method<NoArgs>(instance, 6)(instance));
             started = true;
             startupTimeout.Change(Timeout.Infinite, Timeout.Infinite);
-            Write(new { kind = "ready", languages, language, backend, version = FileVersionInfo.GetVersionInfo(backend).FileVersion, microphone = false });
+            Write(new { kind = "ready", languages, language, backend, version, microphone = false });
             _acceptCaptions = true;
             while (!_stop) Pump();
             GC.KeepAlive(dispatcher);
@@ -139,15 +145,6 @@ internal static class Program
         }
     }
 
-    private static string FindPackage()
-    {
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SystemApps");
-        var candidates = new[] { root, Path.Combine(root, "SxS") }.Where(Directory.Exists)
-            .SelectMany(p => Directory.EnumerateDirectories(p, "MicrosoftWindows.*.Livtop_cw5n1h2txyewy"))
-            .Where(p => File.Exists(Path.Combine(p, "LiveCaptionsBackendDll.dll")))
-            .OrderByDescending(p => Version.TryParse(FileVersionInfo.GetVersionInfo(Path.Combine(p, "LiveCaptionsBackendDll.dll")).FileVersion, out var version) ? version : new Version());
-        return candidates.FirstOrDefault() ?? throw new FileNotFoundException("未找到 Windows 本机字幕识别组件。");
-    }
     private static void AddDirectory(string path) { if (Native.AddDllDirectory(path) == 0) throw new Win32Exception(); }
     private static string[] GetLanguages(IntPtr instance)
     {

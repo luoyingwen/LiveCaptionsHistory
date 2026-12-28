@@ -86,3 +86,4 @@ Console.WriteLine($"{count} recognition language tests passed.");
 await CaptionTranslationTests.RunAsync();
 EarlyCaptionTranslationTests.Run();
 EnglishDictionaryTests.Run();
+BackendInstallationTests.Run();

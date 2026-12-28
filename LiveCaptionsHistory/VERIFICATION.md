@@ -2,9 +2,15 @@
 
 验证日期：2026-11-09；Windows 识别组件 2609 适配复验于 2026-11-13，2606 组件重新适配于 2026-12-23。历史记录使用 Windows x64、.NET 8.0.29；2606 重新适配与本轮构建使用 Windows x64、.NET SDK 8.0.428、Windows Desktop Runtime 8.0.34。以下包括开发过程中对当前功能的实测，以及导入 Git 仓库时的构建检查。
 
+## Windows 识别组件 2610 启动复验（2026-12-28）
+
+- Windows x64 26H2（26300.10251）的原生后端位于 `C:\Windows\SystemApps\MicrosoftWindows.Client.Core_cw5n1h2txyewy\LiveCaptionsBackendDll.dll`，文件版本为 `2610.31000.0.0`。原有 Livtop 路径不再包含该 DLL，旧发布版实测报告“未找到 Windows 本机字幕识别组件”。
+- 新宿主从 Client Core 加载后端并报告就绪；分别验证了 `en-US`、`zh-CN` 语言选择，麦克风标志均为 `false`。仍在调用原生接口前校验确切的文件哈希。
+- 实际播放中英文合成语音时，系统扬声器电平非零，但未收到原生字幕事件。最终 Release 宿主就绪后等待 10 秒并循环播放英语测试音频，结果相同。原生同步停止也未在 6 秒内返回；主应用保留对无响应子进程的限时终止机制，生命周期测试通过。本次确认的是组件查找与启动，未验证 2610 上的实际转录。
+
 ## Windows 识别组件 2606 重新适配
 
-- 本机当前后端位于 `C:\Windows\SystemApps\SxS\MicrosoftWindows.61869721.Livtop_cw5n1h2txyewy\LiveCaptionsBackendDll.dll`，文件版本为 `2606.27000.100.0`，SHA-256 为 `c4cf45afe09f3c61e495c161ba8af1f595c3c317f74dea2ee3279480f0e304ec`。它与 2609 的受信哈希不同，旧发布版按设计拒绝连接。
+- 当时的后端位于 `C:\Windows\SystemApps\SxS\MicrosoftWindows.61869721.Livtop_cw5n1h2txyewy\LiveCaptionsBackendDll.dll`，文件版本为 `2606.27000.100.0`，SHA-256 为 `c4cf45afe09f3c61e495c161ba8af1f595c3c317f74dea2ee3279480f0e304ec`。它与 2609 的受信哈希不同，旧发布版按设计拒绝连接。
 - 反汇编 `DllGetActivationFactory`、`CaptionBackend` 构造和虚表确认，新后端的主接口 IID 改为 `f6ec98c0-5b8e-5657-adbc-9ea42432f4ba`；原 `5600de30-9216-5bb0-a742-22f696f3b1e4` 已不存在。启动、停止、字幕事件、语言枚举、实例切换、语言读取、模型可用性和麦克风标志仍使用现有方法槽位。此次适配仅更新受信哈希和接口 IID，继续在调用前拒绝未知后端，没有修改系统 DLL。
 - 用真实生产 `SpeechBackendHost` 验证：默认选择 `en-US` 并报告已安装 `zh-CN`、`en-US`；`--language zh-CN` 后当前实例语言和就绪消息均为 `zh-CN`；麦克风标志为 `false`。系统播放音频期间收到实际增量字幕，发送停止命令后宿主正常退出。
 - 最终 `build.ps1` 的 Release 测试与发布通过：31 项历史文本测试、6 项识别语言选择测试、翻译与提前翻译测试、3 项真实子进程生命周期测试全部通过；发布版宿主已包含新哈希和接口 IID。

@@ -57,9 +57,9 @@
 
 ## 运行条件和版本兼容
 
-当前交付适配本机 Windows x64 组件：`LiveCaptionsBackendDll.dll` 版本 `2606.27000.100.0`，SHA-256 为 `c4cf45afe09f3c61e495c161ba8af1f595c3c317f74dea2ee3279480f0e304ec`。需要保留 Windows 内置识别 DLL、已安装的语言模型，以及 .NET 8 Windows Desktop Runtime（本机已有）。
+当前交付可加载 Windows x64 的 `LiveCaptionsBackendDll.dll` 版本 `2610.31000.0.0`（Windows Client Core）和 `2606.27000.100.0`（Livtop）。2610 已验证加载和语言选择，但本机播放测试尚未收到字幕，详见[验证记录](VERIFICATION.md)。[仓库 README](../README.md#环境要求) 列出了对应的 SHA-256。需要保留 Windows 内置识别 DLL、已安装的语言模型，以及 .NET 8 Windows Desktop Runtime。
 
-这是 Windows 私有 ABI 的本机适配，不是微软承诺兼容的公共 API。应用会在调用前校验后端文件；Windows 更新导致版本不匹配时会提示需要重新适配，而不会继续使用旧虚表偏移调用。其他 Windows 构建和 ARM64 尚未验证。
+这是 Windows 私有 ABI 的本机适配，不是微软承诺兼容的公共 API。应用会在调用前校验后端文件。找不到组件时会报告缺失；找到文件但版本不受支持时会显示检测到的版本，而不会使用旧虚表偏移调用。其他 Windows 构建和 ARM64 尚未验证。
 
 没有修改、注入或打补丁到系统程序，没有复制 Windows DLL/模型到应用目录，也没有提取模型密钥。应用不使用云端语音识别。只有显式开启字幕翻译时，应用才会向配置的服务发送英语字幕文字。除非另外开启提前翻译，否则只发送已定稿的文字。Windows 后端内部遥测未做完整网络审计。
 
