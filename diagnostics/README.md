@@ -16,6 +16,8 @@ dotnet run --project .\diagnostics\shutdown-20261109\ui -c Release -- text
 dotnet run --project .\diagnostics\shutdown-20261109\ui -c Release -- save-failure
 dotnet run --project .\diagnostics\shutdown-20261109\ui -c Release -- save-failure-confirm
 dotnet run --project .\diagnostics\shutdown-20261109\ui -c Release -- save-exported
+dotnet run --project .\diagnostics\shutdown-20261109\ui -c Release -- save-export-deleted
+dotnet run --project .\diagnostics\shutdown-20261109\ui -c Release -- save-export-overwritten
 dotnet run --project .\diagnostics\shutdown-20261109\ui -c Release -- pending-cancel
 dotnet run --project .\diagnostics\shutdown-20261109\ui -c Release -- pending-confirm
 dotnet run --project .\diagnostics\shutdown-20261109\ui -c Release -- settled

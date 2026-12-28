@@ -110,7 +110,12 @@ public partial class MainWindow
     {
         // Normal left-drag still selects text; scrolling keeps its usual meaning.
         if (_compactMode && (Keyboard.Modifiers & ModifierKeys.Alt) != 0)
+        {
+            EndTranscriptSelection();
             CompactDragMouseDown(sender, e);
+        }
+        else if (!TranscriptBox.IsMouseOver && !DictionaryPopupCard.IsMouseOver)
+            EndTranscriptSelection();
     }
     private void MoveCompactExecuted(object sender, ExecutedRoutedEventArgs e) => MoveCompactWindow(e.Parameter as string);
     private void MoveWindowClick(object sender, RoutedEventArgs e) => MoveCompactWindow((sender as MenuItem)?.Tag as string);

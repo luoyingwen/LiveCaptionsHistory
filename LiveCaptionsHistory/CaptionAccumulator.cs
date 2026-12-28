@@ -89,10 +89,10 @@ public sealed class CaptionAccumulator
         _currentDisplay = null;
     }
     public static string Normalize(string input) => Regex.Replace(input.Replace('\u00a0', ' '), @"\s+", " ").Trim();
-    public static int CommonPrefix(string a, string b)
+    public static int CommonPrefix(string a, string b) => CommonPrefix(a.AsSpan(), b.AsSpan());
+    internal static int CommonPrefix(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
     {
-        int i = 0;
-        while (i < a.Length && i < b.Length && a[i] == b[i]) i++;
+        var i = a.CommonPrefixLength(b);
         // Never split a UTF-16 surrogate pair when replacing text.
         if (i > 0 && char.IsHighSurrogate(a[i - 1]) && (i < a.Length || i < b.Length)) i--;
         return i;

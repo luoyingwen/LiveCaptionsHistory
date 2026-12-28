@@ -77,7 +77,7 @@
        AutomationProperties.Name="字幕历史正文" AutomationProperties.AutomationId="TranscriptHistory"
        ScrollViewer.ScrollChanged="TranscriptScrolled" PreviewMouseWheel="TranscriptWheel"
        SelectionChanged="TranscriptSelectionChanged" PreviewMouseLeftButtonDown="TranscriptSelectionStarted"
-       PreviewKeyUp="TranscriptSelectionKeyUp" LostKeyboardFocus="TranscriptFocusLost">
+       LostKeyboardFocus="TranscriptFocusLost">
       <TextBox.ContextMenu>
        <ContextMenu Opened="TranscriptMenuOpened">
         <MenuItem x:Name="MenuSourceStatus" IsEnabled="False"/>
@@ -107,13 +107,17 @@
        </ContextMenu>
       </TextBox.ContextMenu>
       </TextBox>
-      <Canvas x:Name="DictionaryPopup" IsHitTestVisible="False" Panel.ZIndex="1">
+      <Canvas x:Name="DictionaryPopup" ClipToBounds="True" Panel.ZIndex="1" SizeChanged="DictionaryViewportChanged">
        <Border x:Name="DictionaryPopupCard" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}"
-         BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="6" Padding="12,8" MaxWidth="340">
-        <StackPanel>
-         <TextBlock x:Name="DictionaryWord" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
-         <TextBlock x:Name="DictionaryGloss" Margin="0,4,0,0" TextWrapping="Wrap" MaxWidth="316"/>
-        </StackPanel>
+         BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="6" Padding="12,8"
+         SizeChanged="DictionaryCardSizeChanged">
+        <ScrollViewer x:Name="DictionaryScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+         Focusable="False" AutomationProperties.Name="词典释义">
+         <StackPanel>
+          <TextBlock x:Name="DictionaryWord" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap"/>
+          <TextBlock x:Name="DictionaryGloss" Margin="0,4,0,0" TextWrapping="Wrap"/>
+         </StackPanel>
+        </ScrollViewer>
        </Border>
       </Canvas>
       <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" Margin="24">

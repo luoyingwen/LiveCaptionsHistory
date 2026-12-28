@@ -29,7 +29,7 @@ public partial class MainWindow : Window
     private double _preservedTextOffset;
     private bool _dirty;
     private Task _saveTask = Task.CompletedTask;
-    private string? _lastExportedTranscript;
+    private string? _lastExportPath;
     private bool _closed;
     private bool _closeAfterSave;
     private Func<string, bool>? _confirmCloseWithoutSaving = null; // Injectable by the shutdown diagnostic.
@@ -37,10 +37,9 @@ public partial class MainWindow : Window
     private int _unreadUpdates;
     private int _dictionaryLookupRevision;
     private bool _selectionGestureActive;
+    private bool _protectTranscriptSelection;
     private bool _restoreFollowingAfterSelection;
-    private bool _pendingTranscriptRender;
     private string? _pendingTranscriptText;
-    private bool _hasDeferredRecognitionUpdate;
     private bool _pendingTranscriptFlushQueued;
     private string _lastSourceState = "正在启动本机识别引擎…";
     private sealed record RecognitionLanguage(string Code, string Name)
@@ -58,9 +57,7 @@ public partial class MainWindow : Window
         _sessionPath = Path.Combine(_historyDirectory, $"字幕-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}.txt");
         SessionLabel.Text = $"本次记录  {DateTime.Now:MM月dd日 HH:mm}";
         _reader.Reading += reading => Dispatcher.BeginInvoke(() => Receive(reading));
-        Deactivated += (_, _) => CancelDictionaryLookup();
-        LocationChanged += (_, _) => InvalidateDictionaryLookup();
-        SizeChanged += (_, _) => InvalidateDictionaryLookup();
+        Deactivated += (_, _) => EndTranscriptSelection();
         _saveTimer.Tick += async (_, _) => await SaveAsync();
         _dictionaryLookupTimer.Tick += async (_, _) => await LookupSelectedWordAsync();
         TranscriptBox.AddHandler(MouseLeftButtonUpEvent,
@@ -164,93 +161,111 @@ public partial class MainWindow : Window
     }
     private bool RenderTranscript(string text, bool translationOnly)
     {
-        if (_selectionGestureActive || TranscriptBox.SelectionLength > 0
-            || DictionaryPopupCard.Visibility == Visibility.Visible)
-        {
-            // Appending cannot alter an existing selection and lets new
-            // finalized lines remain visible while the user reviews history.
-            if (!_selectionGestureActive && text.StartsWith(TranscriptBox.Text, StringComparison.Ordinal))
-                return ApplyTranscript(text, translationOnly);
-
-            if (!_selectionGestureActive && TranscriptBox.SelectionLength > 0)
-            {
-                // A replacement wholly outside the selected range can be
-                // applied safely (for example an older translated line).
-                var current = TranscriptBox.Text;
-                var prefix = CaptionAccumulator.CommonPrefix(current, text);
-                var suffix = CommonSuffix(current, text, prefix);
-                var selectionStart = TranscriptBox.SelectionStart;
-                var selectionEnd = selectionStart + TranscriptBox.SelectionLength;
-                var changeEnd = current.Length - suffix;
-                if (selectionEnd <= prefix && DictionaryPopupCard.Visibility != Visibility.Visible)
-                    return ApplyTranscript(text, translationOnly, preserveSuffix: true);
-                if (selectionStart >= changeEnd && DictionaryPopupCard.Visibility != Visibility.Visible)
-                    return ApplyTranscript(text, translationOnly, preserveSuffix: true);
-            }
-            // Keep the selected caption snapshot stable while the user is
-            // reading or selecting. Recognition keeps updating the model; render
-            // only the newest accumulated text after the selection is cleared.
-            _pendingTranscriptText = text;
-            _pendingTranscriptRender = true;
-            if (!translationOnly)
-            {
-                _hasDeferredRecognitionUpdate = true;
-                _dirty = true;
-                if (!_following) { _unreadUpdates++; UpdateFollowStatus(); }
-            }
-            return false;
-        }
-        return ApplyTranscript(text, translationOnly);
-    }
-    private bool ApplyTranscript(string text, bool translationOnly, bool preserveSuffix = false)
-    {
-        _pendingTranscriptText = null;
-        _pendingTranscriptRender = false;
-        _hasDeferredRecognitionUpdate = false;
         var old = TranscriptBox.Text;
+        _pendingTranscriptText = null;
         if (text == old) return false;
+        if (!translationOnly && !_following)
+        {
+            _unreadUpdates++;
+            UpdateFollowStatus();
+        }
+        if (_selectionGestureActive)
+        {
+            _pendingTranscriptText = text;
+            return true;
+        }
+
+        var selectionStart = TranscriptBox.SelectionStart;
+        var selectionLength = TranscriptBox.SelectionLength;
+        var append = text.StartsWith(old, StringComparison.Ordinal);
+        int? mappedSelection = null;
+        if (!append && selectionLength > 0)
+        {
+            var selectionEnd = selectionStart + selectionLength;
+            var prefix = CaptionAccumulator.CommonPrefix(old, text);
+            var suffix = CommonSuffix(old, text, prefix);
+            if (selectionEnd <= prefix)
+                mappedSelection = selectionStart;
+            else if (selectionStart >= old.Length - suffix)
+                mappedSelection = selectionStart + (text.Length - old.Length);
+            else if (_protectTranscriptSelection)
+            {
+                _pendingTranscriptText = text;
+                if (PreserveSelectedLines(old, text, selectionStart, selectionEnd) is not { } projection) return true;
+                (text, mappedSelection) = projection;
+            }
+        }
+        if (text != old) ApplyTranscript(old, text, append, mappedSelection);
+        return true;
+    }
+
+    private static (string Text, int SelectionStart)? PreserveSelectedLines(
+        string old, string text, int selectionStart, int selectionEnd)
+    {
+        // Captions have one line per utterance. Keep the selected lines at
+        // their existing ordinals, but render incoming lines on either side.
+        var lineStart = selectionStart == 0 ? 0 : old.LastIndexOf('\n', selectionStart - 1) + 1;
+        var lineEnd = EndOfCaptionLine(old, selectionEnd);
+        var nextLineStart = 0;
+        for (var i = 0; i < lineStart; i++)
+        {
+            if (old[i] != '\n') continue;
+            nextLineStart = text.IndexOf('\n', nextLineStart) + 1;
+            if (nextLineStart == 0) return null;
+        }
+        var nextLineEnd = EndOfCaptionLine(text, nextLineStart);
+        for (var i = lineStart; i < lineEnd; i++)
+        {
+            if (old[i] != '\n') continue;
+            if (nextLineEnd == text.Length) return null;
+            nextLineEnd = EndOfCaptionLine(text, nextLineEnd + 1);
+        }
+        return (string.Concat(text.AsSpan(0, nextLineStart), old.AsSpan(lineStart, lineEnd - lineStart),
+            text.AsSpan(nextLineEnd)), nextLineStart + (selectionStart - lineStart));
+    }
+
+    private static int EndOfCaptionLine(string text, int start)
+    {
+        var end = text.IndexOf('\n', start);
+        return end < 0 ? text.Length : end;
+    }
+
+    private void ApplyTranscript(string old, string text, bool append, int? mappedSelection)
+    {
         var selectionStart = TranscriptBox.SelectionStart;
         var selectionLength = TranscriptBox.SelectionLength;
         var offset = TranscriptBox.VerticalOffset;
         _preservedTextOffset = offset;
-        var prefix = CaptionAccumulator.CommonPrefix(old, text);
-        // Keep the popup during streaming appends and revisions after a selected
-        // word, but invalidate it if a replacement changes that selection.
-        if (selectionLength == 0 || prefix < selectionStart + selectionLength)
-            InvalidateDictionaryLookup();
         _changingText = true;
         _applyingTranscriptEdit = true;
         TranscriptBox.BeginChange();
         try
         {
-            if (prefix == old.Length)
+            if (append)
             {
                 // Append without moving the editing selection/caret. Selecting
                 // the suffix first makes a focused TextBox scroll to its caret.
-                TranscriptBox.AppendText(text[prefix..]);
+                TranscriptBox.AppendText(text[old.Length..]);
+            }
+            else if (mappedSelection is { } start)
+            {
+                // Edit the suffix first so that the original selected range
+                // stays at the same indices until the prefix is applied.
+                var oldEnd = selectionStart + selectionLength;
+                var newEnd = start + selectionLength;
+                ReplaceTranscriptRange(oldEnd, old.AsSpan(oldEnd), text.AsSpan(newEnd));
+                ReplaceTranscriptRange(0, old.AsSpan(0, selectionStart), text.AsSpan(0, start));
+                TranscriptBox.Select(start, selectionLength);
             }
             else
             {
-                // A translation may arrive for an older line. Leave the suffix and its selection intact.
-                var suffix = translationOnly || preserveSuffix ? CommonSuffix(old, text, prefix) : 0;
-                var oldEnd = old.Length - suffix;
-                var newEnd = text.Length - suffix;
-                TranscriptBox.Select(prefix, oldEnd - prefix);
-                TranscriptBox.SelectedText = text[prefix..newEnd];
-                if (translationOnly || preserveSuffix)
-                {
-                    int MapSelection(int position) => position >= oldEnd ? position + newEnd - oldEnd
-                        : position <= prefix ? position : Math.Min(position, newEnd);
-                    var start = MapSelection(selectionStart);
-                    TranscriptBox.Select(start, MapSelection(selectionStart + selectionLength) - start);
-                }
-                else TranscriptBox.Select(Math.Min(selectionStart, text.Length), Math.Min(selectionLength, Math.Max(0, text.Length - selectionStart)));
+                ReplaceTranscriptRange(0, old, text);
+                TranscriptBox.Select(Math.Min(selectionStart, text.Length), 0);
             }
         }
         finally { TranscriptBox.EndChange(); _applyingTranscriptEdit = false; }
         UpdateEmptyState();
         CountLabel.Text = $"{text.Length:N0} 字";
-        if (!translationOnly && !_following) _unreadUpdates++;
         // Wait for final line layout. Caret-induced scrolls are suppressed before
         // painting, and we move only if wrapping changed the bottom position.
         Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
@@ -260,11 +275,21 @@ public partial class MainWindow : Window
             if (Math.Abs(TranscriptBox.VerticalOffset - target) > 0.5)
                 TranscriptBox.ScrollToVerticalOffset(target);
             _changingText = false;
+            if (DictionaryPopupCard.Visibility == Visibility.Visible) PositionDictionaryPopup();
             UpdateFollowStatus();
         });
-        return true;
     }
-    private static int CommonSuffix(string old, string text, int prefix)
+
+    private void ReplaceTranscriptRange(int start, ReadOnlySpan<char> old, ReadOnlySpan<char> text)
+    {
+        var prefix = CaptionAccumulator.CommonPrefix(old, text);
+        if (prefix == old.Length && prefix == text.Length) return;
+        var suffix = CommonSuffix(old, text, prefix);
+        TranscriptBox.Select(start + prefix, old.Length - prefix - suffix);
+        TranscriptBox.SelectedText = text[prefix..(text.Length - suffix)].ToString();
+    }
+
+    private static int CommonSuffix(ReadOnlySpan<char> old, ReadOnlySpan<char> text, int prefix)
     {
         var suffix = 0;
         var limit = Math.Min(old.Length, text.Length) - prefix;
@@ -292,55 +317,70 @@ public partial class MainWindow : Window
     }
     private void TranscriptScrolled(object sender, ScrollChangedEventArgs e)
     {
-        if (e.VerticalChange != 0) InvalidateDictionaryLookup();
         if (_changingText || e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0 || e.VerticalChange == 0) return;
-        _following = e.VerticalOffset >= e.ExtentHeight - e.ViewportHeight - 8;
+        var atBottom = e.VerticalOffset >= e.ExtentHeight - e.ViewportHeight - 8;
+        // A follow-to-bottom command can deliver its scroll event after layout
+        // suppression ends. It is not a request to dismiss a pending lookup.
+        if (!_selectionGestureActive && !(_following && atBottom)) EndTranscriptSelection(restoreFollowing: false);
+        _following = atBottom;
         if (_following) _unreadUpdates = 0;
         UpdateFollowStatus();
     }
-    private void TranscriptFocusLost(object sender, RoutedEventArgs e) => CancelDictionaryLookup();
-    private void CancelDictionaryLookup()
+    private void TranscriptFocusLost(object sender, RoutedEventArgs e) => EndTranscriptSelection();
+    private void EndTranscriptSelection(bool restoreFollowing = true)
     {
         InvalidateDictionaryLookup();
-        ResumeFollowAfterSelectionCleared();
+        _selectionGestureActive = false;
+        _protectTranscriptSelection = false;
+        var resume = restoreFollowing && _restoreFollowingAfterSelection;
+        _restoreFollowingAfterSelection = false;
+        if (_closed) return;
+        if (resume) ReturnToLatest(clearSelection: false);
+        else SchedulePendingTranscriptRender();
     }
     private void TranscriptWheel(object sender, MouseWheelEventArgs e)
     {
+        EndTranscriptSelection(restoreFollowing: false);
         if (e.Delta > 0) { _following = false; UpdateFollowStatus(); }
-        InvalidateDictionaryLookup();
     }
 
     private void TranscriptSelectionStarted(object sender, MouseButtonEventArgs e)
     {
-        if (TranscriptBox.SelectionLength == 0) _restoreFollowingAfterSelection = _following;
+        for (var element = e.OriginalSource as Visual; element is not null && element != TranscriptBox;
+            element = VisualTreeHelper.GetParent(element) as Visual)
+        {
+            if (element is not ScrollBar) continue;
+            EndTranscriptSelection(restoreFollowing: false);
+            return;
+        }
         _selectionGestureActive = true;
         InvalidateDictionaryLookup();
     }
 
     private void TranscriptSelectionFinished(object sender, MouseButtonEventArgs e)
     {
+        if (!_selectionGestureActive) return;
         _selectionGestureActive = false;
-        ScheduleDictionaryLookup();
-    }
-
-    private void TranscriptSelectionKeyUp(object sender, KeyEventArgs e)
-    {
-        if (e.Key is Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt)
-            return;
-        _selectionGestureActive = false;
-        ScheduleDictionaryLookup();
+        UpdateTranscriptSelection();
     }
 
     private void TranscriptSelectionChanged(object sender, RoutedEventArgs e)
     {
         if (TranscriptBox is null || DictionaryPopupCard is null) return; // XAML can fire during initialization.
-        if (_applyingTranscriptEdit) return;
-        InvalidateDictionaryLookup();
-        if (!_selectionGestureActive)
+        if (!_applyingTranscriptEdit && !_selectionGestureActive) UpdateTranscriptSelection();
+    }
+
+    private void UpdateTranscriptSelection()
+    {
+        if (TranscriptBox.SelectionLength == 0 || _closed)
         {
-            ScheduleDictionaryLookup();
-            if (TranscriptBox.SelectionLength == 0) SchedulePendingTranscriptRender();
+            EndTranscriptSelection();
+            return;
         }
+        _protectTranscriptSelection = true;
+        InvalidateDictionaryLookup();
+        _dictionaryLookupTimer.Start();
+        SchedulePendingTranscriptRender();
     }
 
     private void InvalidateDictionaryLookup()
@@ -350,91 +390,104 @@ public partial class MainWindow : Window
         HideDictionaryPopup();
     }
 
-    private void ScheduleDictionaryLookup()
-    {
-        _dictionaryLookupRevision++;
-        _dictionaryLookupTimer.Stop();
-        HideDictionaryPopup();
-        if (TranscriptBox.SelectionLength > 0 && !_closed)
-            _dictionaryLookupTimer.Start();
-        else if (!_selectionGestureActive)
-        {
-            ResumeFollowAfterSelectionCleared();
-            SchedulePendingTranscriptRender();
-        }
-    }
-
-    private void ResumeFollowAfterSelectionCleared()
-    {
-        if (!_restoreFollowingAfterSelection || _selectionGestureActive || TranscriptBox.SelectionLength != 0) return;
-        _restoreFollowingAfterSelection = false;
-        ReturnToLatest(clearSelection: false);
-    }
-
     private void SchedulePendingTranscriptRender()
     {
-        if (_pendingTranscriptFlushQueued || !_pendingTranscriptRender) return;
+        if (_pendingTranscriptFlushQueued || _pendingTranscriptText is null) return;
         _pendingTranscriptFlushQueued = true;
         Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
         {
             _pendingTranscriptFlushQueued = false;
-            if (_closed || !_pendingTranscriptRender || _selectionGestureActive || TranscriptBox.SelectionLength > 0
-                || DictionaryPopupCard.Visibility == Visibility.Visible)
-                return;
-            var text = _pendingTranscriptText ?? _captions.DisplayText;
-            var translationOnly = !_hasDeferredRecognitionUpdate;
-            _pendingTranscriptText = null;
-            _pendingTranscriptRender = false;
-            _hasDeferredRecognitionUpdate = false;
-            if (RenderTranscript(text, translationOnly) && !translationOnly) _dirty = true;
+            if (!_closed && !_selectionGestureActive) FlushPendingTranscriptRender();
         });
+    }
+
+    private void FlushPendingTranscriptRender()
+    {
+        // Recognition marked the original snapshot dirty when it arrived.
+        if (_pendingTranscriptText is { } text) RenderTranscript(text, translationOnly: true);
     }
 
     private async Task LookupSelectedWordAsync()
     {
         _dictionaryLookupTimer.Stop();
-        if (_closed || TranscriptBox.SelectionLength <= 0 || _selectionGestureActive) return;
+        if (_closed || !_protectTranscriptSelection || TranscriptBox.SelectionLength <= 0 || _selectionGestureActive) return;
 
         var revision = _dictionaryLookupRevision;
-        var start = TranscriptBox.SelectionStart;
         var selection = TranscriptBox.SelectedText;
-        var selectionLength = TranscriptBox.SelectionLength;
         if (EnglishDictionary.NormalizeSelection(selection) is not { } word) return;
 
         var gloss = await Task.Run(() => _dictionary.Lookup(word));
         if (_closed || revision != _dictionaryLookupRevision || gloss is null
-            || TranscriptBox.SelectionStart != start || TranscriptBox.SelectionLength != selectionLength
             || TranscriptBox.SelectedText != selection)
             return;
 
-        ShowDictionaryPopup(word, gloss, start, selection.Length);
+        ShowDictionaryPopup(word, gloss);
     }
 
-    private void ShowDictionaryPopup(string word, string gloss, int selectionStart, int selectionLength)
+    private void ShowDictionaryPopup(string word, string gloss)
     {
-        if (DictionaryPopup.RenderSize.Width <= 0 || DictionaryPopup.RenderSize.Height <= 0) return;
-        var first = TranscriptBox.GetRectFromCharacterIndex(selectionStart, trailingEdge: false);
-        var last = TranscriptBox.GetRectFromCharacterIndex(selectionStart + selectionLength - 1, trailingEdge: true);
-        if (first.IsEmpty || last.IsEmpty || !double.IsFinite(first.Left) || !double.IsFinite(last.Bottom)) return;
-
         DictionaryWord.Text = word;
         DictionaryGloss.Text = gloss;
+        DictionaryScroll.ScrollToTop();
         DictionaryPopupCard.Visibility = Visibility.Visible;
-        DictionaryPopupCard.Measure(new Size(340, double.PositiveInfinity));
-        var cardSize = DictionaryPopupCard.DesiredSize;
-        var anchor = TranscriptBox.TranslatePoint(new Point(first.Left, last.Bottom + 6), DictionaryPopup);
-        var x = Math.Clamp(anchor.X, 4, Math.Max(4, DictionaryPopup.RenderSize.Width - cardSize.Width - 4));
-        var y = anchor.Y + cardSize.Height <= DictionaryPopup.RenderSize.Height - 4
-            ? anchor.Y
-            : Math.Max(4, anchor.Y - cardSize.Height - first.Height - 12);
-        Canvas.SetLeft(DictionaryPopupCard, x);
-        Canvas.SetTop(DictionaryPopupCard, y);
+        PositionDictionaryPopup();
+        if (DictionaryPopupCard.Visibility != Visibility.Visible) return;
         // Looking up a word freezes the reader's position while captions keep
         // accumulating. The user can explicitly resume follow-latest afterward.
         _restoreFollowingAfterSelection |= _following;
         _following = false;
         _unreadUpdates = 0;
         UpdateFollowStatus();
+    }
+
+    private const double DictionaryInset = 4;
+
+    private void DictionaryViewportChanged(object sender, SizeChangedEventArgs e)
+    {
+        var width = Math.Max(0, e.NewSize.Width - 2 * DictionaryInset);
+        var height = Math.Max(0, e.NewSize.Height - 2 * DictionaryInset);
+        DictionaryPopupCard.MaxWidth = Math.Min(340, width);
+        // Leave some transcript visible in compact mode even for a long gloss.
+        DictionaryPopupCard.MaxHeight = Math.Min(height, Math.Max(64, height * 0.65));
+        if (DictionaryPopupCard.Visibility == Visibility.Visible) PositionDictionaryPopup();
+    }
+
+    private void DictionaryCardSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (DictionaryPopupCard.Visibility == Visibility.Visible) PositionDictionaryPopup();
+    }
+
+    private void PositionDictionaryPopup()
+    {
+        const double inset = DictionaryInset;
+        const double gap = 6;
+        var width = DictionaryPopup.ActualWidth - 2 * inset;
+        var height = DictionaryPopup.ActualHeight - 2 * inset;
+        var start = TranscriptBox.SelectionStart;
+        var length = TranscriptBox.SelectionLength;
+        if (length == 0 || width <= 0 || height <= 0) { HideDictionaryPopup(); return; }
+        var first = TranscriptBox.GetRectFromCharacterIndex(start, trailingEdge: false);
+        var last = TranscriptBox.GetRectFromCharacterIndex(start + length - 1, trailingEdge: true);
+        if (first.IsEmpty || last.IsEmpty) { HideDictionaryPopup(); return; }
+        var top = TranscriptBox.TranslatePoint(first.TopLeft, DictionaryPopup);
+        var bottom = TranscriptBox.TranslatePoint(last.BottomLeft, DictionaryPopup);
+        if (!double.IsFinite(top.X) || !double.IsFinite(top.Y) || !double.IsFinite(bottom.Y)
+            || bottom.Y < 0 || top.Y > DictionaryPopup.ActualHeight)
+        {
+            HideDictionaryPopup();
+            return;
+        }
+
+        // WPF can reuse a previous DesiredSize until a layout pass measures
+        // the new definition. Position against the card's arranged size.
+        var cardWidth = Math.Min(width, DictionaryPopupCard.ActualWidth);
+        var cardHeight = Math.Min(height, DictionaryPopupCard.ActualHeight);
+        var above = top.Y - gap - inset;
+        var below = DictionaryPopup.ActualHeight - inset - bottom.Y - gap;
+        var placeBelow = cardHeight <= below || below >= above;
+        var y = placeBelow ? bottom.Y + gap : top.Y - gap - cardHeight;
+        Canvas.SetLeft(DictionaryPopupCard, Math.Clamp(top.X, inset, inset + (width - cardWidth)));
+        Canvas.SetTop(DictionaryPopupCard, Math.Clamp(y, inset, inset + (height - cardHeight)));
     }
 
     private void HideDictionaryPopup() => DictionaryPopupCard.Visibility = Visibility.Collapsed;
@@ -452,19 +505,13 @@ public partial class MainWindow : Window
     private void ReturnToLatest(bool clearSelection)
     {
         _restoreFollowingAfterSelection = false;
+        _selectionGestureActive = false;
+        _protectTranscriptSelection = false;
         InvalidateDictionaryLookup();
         if (clearSelection) TranscriptBox.Select(TranscriptBox.Text.Length, 0);
         _following = true;
         _unreadUpdates = 0;
-        if (_pendingTranscriptRender)
-        {
-            var text = _pendingTranscriptText ?? _captions.DisplayText;
-            var translationOnly = !_hasDeferredRecognitionUpdate;
-            _pendingTranscriptText = null;
-            _pendingTranscriptRender = false;
-            _hasDeferredRecognitionUpdate = false;
-            if (RenderTranscript(text, translationOnly) && !translationOnly) _dirty = true;
-        }
+        FlushPendingTranscriptRender();
         TranscriptBox.ScrollToEnd();
         UpdateFollowStatus();
     }
@@ -509,14 +556,43 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var snapshot = TranscriptBox.Text;
-            await File.WriteAllTextAsync(dialog.FileName, snapshot, new UTF8Encoding(true));
-            _lastExportedTranscript = snapshot;
+            await ExportTranscriptAsync(dialog.FileName);
             Notice.Text = "字幕已导出。";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = "无法写入所选文件，请选择其他位置。"; }
     }
-    private Task ExportTranscriptAsync(string path) => File.WriteAllTextAsync(path, TranscriptBox.Text, new UTF8Encoding(true));
+    private async Task ExportTranscriptAsync(string path)
+    {
+        await File.WriteAllTextAsync(path, TranscriptBox.Text, new UTF8Encoding(true));
+        _lastExportPath = path;
+    }
+
+    private async Task<bool> IsCurrentTranscriptExportedAsync()
+    {
+        if (_lastExportPath is not { } path) return false;
+        var snapshot = _captions.Text;
+        if (string.IsNullOrWhiteSpace(snapshot)) return false;
+        // The export may have been removed, changed, or placed on a drive
+        // that is no longer reachable. An unverifiable copy isn't a safe fallback.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var token = timeout.Token;
+        try
+        {
+            return await Task.Run(async () =>
+            {
+                try
+                {
+                    await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                        bufferSize: 4096, useAsync: true);
+                    if (file.Length > (long)Encoding.UTF8.GetByteCount(snapshot) + 3) return false;
+                    using var reader = new StreamReader(file);
+                    return string.Equals(await reader.ReadToEndAsync(token), snapshot, StringComparison.Ordinal);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+            }, token).WaitAsync(token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
+    }
     private void ReconnectClick(object sender, RoutedEventArgs e)
     {
         DiscardUnfinishedTranslation();
@@ -566,8 +642,7 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (_closed) return;
         _closed = true;
-        _dictionaryLookupTimer.Stop();
-        HideDictionaryPopup();
+        EndTranscriptSelection();
         StopTranslation();
         _saveTimer.Stop();
         IsEnabled = false;
@@ -597,7 +672,7 @@ public partial class MainWindow : Window
         }
         if (saveProblem is not null)
         {
-            if (!string.IsNullOrWhiteSpace(_captions.Text) && _lastExportedTranscript == _captions.Text)
+            if (await IsCurrentTranscriptExportedAsync())
             {
                 _closeAfterSave = true;
                 _ = Dispatcher.BeginInvoke(new Action(Close));
@@ -605,6 +680,7 @@ public partial class MainWindow : Window
             }
             _closed = false;
             IsEnabled = true;
+            SchedulePendingTranscriptRender();
             if (_compactMode) SetCompactMode(false);
             PauseButton.Content = "继续记录";
             _lastSourceState = SourceStatus.Text = "已暂停，记录尚未保存";
@@ -642,8 +718,16 @@ public partial class MainWindow : Window
         if (e.Key == Key.Escape)
         {
             var wasOpen = DictionaryPopupCard.Visibility == Visibility.Visible;
-            InvalidateDictionaryLookup();
+            EndTranscriptSelection();
             if (wasOpen) { e.Handled = true; return; }
+        }
+        if ((e.Key is Key.PageUp or Key.PageDown) && Keyboard.Modifiers == ModifierKeys.None
+            && DictionaryPopupCard.Visibility == Visibility.Visible && DictionaryScroll.ScrollableHeight > 0)
+        {
+            if (e.Key == Key.PageDown) DictionaryScroll.PageDown();
+            else DictionaryScroll.PageUp();
+            e.Handled = true;
+            return;
         }
         if (e.Key == Key.End && Keyboard.Modifiers == ModifierKeys.Control)
         {
