@@ -113,10 +113,7 @@
          SizeChanged="DictionaryCardSizeChanged">
         <ScrollViewer x:Name="DictionaryScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
          Focusable="False" AutomationProperties.Name="词典释义">
-         <StackPanel>
-          <TextBlock x:Name="DictionaryWord" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap"/>
-          <TextBlock x:Name="DictionaryGloss" Margin="0,4,0,0" TextWrapping="Wrap"/>
-         </StackPanel>
+         <TextBlock x:Name="DictionaryGloss" TextWrapping="Wrap"/>
         </ScrollViewer>
        </Border>
       </Canvas>

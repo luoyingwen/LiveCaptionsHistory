@@ -421,12 +421,11 @@ public partial class MainWindow : Window
             || TranscriptBox.SelectedText != selection)
             return;
 
-        ShowDictionaryPopup(word, gloss);
+        ShowDictionaryPopup(gloss);
     }
 
-    private void ShowDictionaryPopup(string word, string gloss)
+    private void ShowDictionaryPopup(string gloss)
     {
-        DictionaryWord.Text = word;
         DictionaryGloss.Text = gloss;
         DictionaryScroll.ScrollToTop();
         DictionaryPopupCard.Visibility = Visibility.Visible;

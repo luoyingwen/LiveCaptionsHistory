@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using LiveCaptionsHistory;
 
@@ -21,7 +22,6 @@ internal static class DictionaryProbe
             await IdleAsync();
             var transcript = Field<TextBox>(window, "TranscriptBox");
             var card = Field<Border>(window, "DictionaryPopupCard");
-            var word = Field<TextBlock>(window, "DictionaryWord");
             var gloss = Field<TextBlock>(window, "DictionaryGloss");
             var popup = Field<Canvas>(window, "DictionaryPopup");
             var scroll = Field<ScrollViewer>(window, "DictionaryScroll");
@@ -48,8 +48,9 @@ internal static class DictionaryProbe
             Check(transcript.Text == shifted && transcript.SelectionStart == selectedIndex + "Earlier subtitle. ".Length,
                 "editing before the selection keeps the same word selected");
             await LookupDelayAsync();
-            Check(card.Visibility == Visibility.Visible && word.Text == "week" && gloss.Text.Contains("周"),
-                "selecting an English word shows its Chinese dictionary entry");
+            Check(card.Visibility == Visibility.Visible && gloss.Text.Contains("周")
+                && VisibleTextBlocks(card).SequenceEqual(new[] { gloss }),
+                "selecting an English word shows only its definition in the popup");
             Check(transcript.SelectedText == "week", "lookup preserves the user's selection");
             Check(!Field<bool>(window, "_following"), "showing a dictionary popup disables automatic follow scrolling");
 
@@ -131,8 +132,9 @@ internal static class DictionaryProbe
             await IdleAsync();
             transcript.Select(selectedIndex, 4);
             await LookupDelayAsync();
-            Check(card.Visibility == Visibility.Visible && gloss.Text.Contains("周"), "lookup also works in compact mode");
-            Invoke(window, "ShowDictionaryPopup", "week", string.Join('\n', Enumerable.Repeat("这是一行较长的释义。", 30)));
+            Check(card.Visibility == Visibility.Visible && gloss.Text.Contains("周")
+                && VisibleTextBlocks(card).SequenceEqual(new[] { gloss }), "compact mode also shows only the definition");
+            Invoke(window, "ShowDictionaryPopup", string.Join('\n', Enumerable.Repeat("这是一行较长的释义。", 30)));
             await IdleAsync();
             var x = Canvas.GetLeft(card);
             var y = Canvas.GetTop(card);
@@ -163,6 +165,14 @@ internal static class DictionaryProbe
             return;
         }
         window.Close();
+    }
+
+    private static IEnumerable<TextBlock> VisibleTextBlocks(DependencyObject root)
+    {
+        if (root is TextBlock { IsVisible: true } text) yield return text;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            foreach (var child in VisibleTextBlocks(VisualTreeHelper.GetChild(root, i)))
+                yield return child;
     }
 
     private static async Task LookupDelayAsync()
